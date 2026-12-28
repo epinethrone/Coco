@@ -1,0 +1,76 @@
+{
+  "scope": {
+    "installation_id": "install-a",
+    "principal_id": "principal-a",
+    "profile_id": "profile-a",
+    "scope_id": "scope-a",
+    "authorization_epoch": 3
+  },
+  "proposal": {
+    "id": "idea-a",
+    "revision": "opaque-b",
+    "summary": "Plan a workshop.",
+    "detail": "Prepare a checklist.",
+    "suitability": "The workshop note is relevant.",
+    "outcome": "A checklist.",
+    "deliverables": [
+      {
+        "title": "Checklist",
+        "description": "A list of required supplies."
+      }
+    ],
+    "requirements": [
+      {
+        "capability_id": "capability-a",
+        "revision": "cap-r1",
+        "operation_id": "workspace.read",
+        "connection_id": "connection-a",
+        "connection_revision": "connection-r1",
+        "capability_grant_id": "cap-grant-a",
+        "capability_grant_revision": "cap-grant-r1"
+      }
+    ],
+    "missing_information": [],
+    "readiness": "ready",
+    "readiness_reason": "requirements_met",
+    "category": "future_source_kind",
+    "title": "Workshop planning",
+    "sources": [
+      {
+        "source_id": "source-a",
+        "record_id": "record-a",
+        "revision": "opaque-r7",
+        "grant_id": "grant-a",
+        "grant_revision": "grant-r2"
+      }
+    ],
+    "preview_ids": [],
+    "created_at": "2026-01-01T10:00:00.000Z",
+    "expires_at": null,
+    "semantic_key": "semantic-b",
+    "relevance": 0.9,
+    "urgency": 0.5,
+    "usefulness": 0.8,
+    "execution_offer": {
+      "mode": "user_authored"
+    },
+    "offline_display_allowed": true,
+    "inference_mode": "local",
+    "provider_id": "synthetic-provider",
+    "model_id": "synthetic-model",
+    "generation_run_id": "synthetic-run-b"
+  },
+  "target": {
+    "session_id": "session-a",
+    "session_incarnation": "session-generation-a",
+    "kind": "existing_session",
+    "operation_id": "chat.send"
+  },
+  "intent": {
+    "mode": "user_authored",
+    "text": "Prepare a checklist."
+  },
+  "enrollment_id": "device-enrollment-a",
+  "now": "2026-01-01T10:00:00.000Z",
+  "expiry": "2026-01-01T10:02:00.000Z"
+}

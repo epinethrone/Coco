@@ -1,0 +1,59 @@
+name: Checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  privacy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Look for personal data and secrets in every commit
+        run: python3 scripts/check_privacy.py --history
+
+  python:
+    # The wire contract tests compile a Swift decoder that imports CryptoKit.
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install jsonschema==4.26.0 cryptography==46.0.3
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
+      - name: Every Python check
+        run: python3 scripts/run_checks.py
+      - name: Native runner selection
+        run: python3 -m unittest discover -s scripts -p test_validate_ios.py -v
+      - name: Enforce shared profile design contract
+        run: python3 -m unittest discover -s scripts -p test_profile_design.py -v
+      - name: Architectural guards
+        run: python3 -m unittest discover -s scripts -p test_architectural_guards.py -v
+      - name: Static quality contract and negative controls
+        run: python3 scripts/verify_hermes.py --static-only
+
+  swift-syntax:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Parse Swift source (syntax only; not an iOS build)
+        run: |
+          set -euo pipefail
+          find Hermes HermesTests HermesUITests -type f -name '*.swift' -print0 |
+            xargs -0 -r -n 1 swiftc -frontend -parse -target arm64-apple-ios27.0 -D DEBUG -enable-bare-slash-regex

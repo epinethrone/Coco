@@ -1,0 +1,98 @@
+{
+  "schema_version": 1,
+  "categories": [
+    "user_memory",
+    "agent_memory",
+    "external_memory",
+    "vault",
+    "notes",
+    "journals",
+    "documents",
+    "files",
+    "projects",
+    "project_changes",
+    "conversation_current",
+    "conversation_history",
+    "assistant_findings",
+    "email",
+    "messaging",
+    "calendar",
+    "tasks",
+    "reminders",
+    "connectors",
+    "mcp_resources",
+    "mcp_read_tools",
+    "skills",
+    "workflows",
+    "toolsets",
+    "activity",
+    "scheduled_jobs",
+    "job_results",
+    "goals",
+    "library",
+    "deliverables",
+    "preferences",
+    "feedback",
+    "interests",
+    "web_research",
+    "device_integrations",
+    "other"
+  ],
+  "aliases": {
+    "vaults": "vault",
+    "messages": "messaging",
+    "connector": "connectors",
+    "mcp_resource": "mcp_resources",
+    "inferred_interests": "interests",
+    "web": "web_research",
+    "device_integration": "device_integrations"
+  },
+  "requires_verified_subtype": {
+    "memory": [
+      "user_memory",
+      "agent_memory"
+    ],
+    "conversations": [
+      "conversation_current",
+      "conversation_history"
+    ],
+    "mcp": [
+      "mcp_resources",
+      "mcp_read_tools"
+    ],
+    "tasks_reminders": [
+      "tasks",
+      "reminders"
+    ],
+    "preferences_feedback": [
+      "preferences",
+      "feedback"
+    ],
+    "projects": [
+      "projects",
+      "project_changes"
+    ],
+    "vault": [
+      "vault",
+      "notes",
+      "journals"
+    ],
+    "scheduled_jobs": [
+      "scheduled_jobs",
+      "job_results"
+    ],
+    "library": [
+      "library",
+      "deliverables"
+    ],
+    "skills": [
+      "skills",
+      "workflows"
+    ],
+    "toolsets": [
+      "toolsets",
+      "mcp_read_tools"
+    ]
+  },
+  "note": "Ambiguous legacy aggregate rows need verified subtype; no inferred authorization. Unknown valid category tokens preserved as-is. other is only known uncategorized, never coercion of a known future category."
+}

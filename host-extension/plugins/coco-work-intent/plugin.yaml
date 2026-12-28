@@ -1,0 +1,15 @@
+name: coco-work-intent
+label: Coco Work Intent
+kind: standalone
+version: "1.1.0"
+manifest_version: 2
+requires_hermes: ">=1.0.0"
+provides_tools:
+  - declare_work_intent
+provides_hooks:
+  - pre_llm_call
+  - on_tool_start
+  - post_tool_call
+  - post_llm_call
+description: "Publishes agent-authored work titles, live phases and end-of-work results on the session event stream, inside the agent's own turn, with zero auxiliary model calls."
+author: Coco

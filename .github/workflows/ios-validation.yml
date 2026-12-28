@@ -1,0 +1,173 @@
+name: Coco iOS validation
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, labeled, ready_for_review]
+    paths:
+      - 'Hermes/**'
+      - 'HermesTests/**'
+      - 'HermesUITests/**'
+      - 'Hermes.xcodeproj/**'
+      - 'scripts/validate_ios.py'
+      - 'scripts/test_validate_ios.py'
+      - 'scripts/test_profile_design.py'
+      - 'scripts/test_architectural_guards.py'
+      - 'scripts/quality-contract.json'
+      - 'scripts/verify_hermes.py'
+      - 'AGENTS.md'
+      - '.github/workflows/ios-validation.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: coco-ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Validate native runner selection
+        run: python3 -m unittest discover -s scripts -p test_validate_ios.py -v
+      - name: Enforce shared profile design contract
+        run: python3 -m unittest discover -s scripts -p test_profile_design.py -v
+      - name: Enforce architectural regression guards
+        run: python3 -m unittest discover -s scripts -p test_architectural_guards.py -v
+      - name: Enforce full static quality contract and negative controls
+        run: python3 scripts/verify_hermes.py --static-only
+      - name: Parse Swift source (syntax only; not an iOS build)
+        shell: bash
+        run: |
+          set -euo pipefail
+          swiftc --version
+          find Hermes HermesTests HermesUITests -type f -name '*.swift' -print0 |
+            xargs -0 -r -n 1 swiftc -frontend -parse -target arm64-apple-ios27.0 -D DEBUG -enable-bare-slash-regex
+
+  simulator:
+    # Reserve the dedicated Mac for explicit milestone acceptance, not every commit.
+    # Only use this runner in the trusted private repository. Remove the runner
+    # registration BEFORE opening the repository to untrusted collaborators/public forks.
+    needs: preflight
+    if: >-
+      github.event.repository.private == true &&
+      (github.event_name == 'workflow_dispatch' ||
+        (github.event.pull_request.head.repo.full_name == github.repository &&
+         contains(github.event.pull_request.labels.*.name, 'native-acceptance')))
+    runs-on: [self-hosted, macOS, ARM64, coco-ios27]
+    timeout-minutes: 60
+    steps:
+      - name: Allocate unique result directory
+        shell: bash
+        run: |
+          echo "COCO_NATIVE_RESULTS=$RUNNER_TEMP/coco-native-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_ENV"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          clean: true
+      - name: Verify clean candidate checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -z "$(git status --porcelain --untracked-files=all)"
+      - name: Run native iOS 27 validation
+        run: python3 scripts/validate_ios.py --results-dir "$COCO_NATIVE_RESULTS"
+      - name: Retain native test result
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: coco-native-test-results
+          path: |
+            ${{ env.COCO_NATIVE_RESULTS }}/CocoTests.xcresult
+            ${{ env.COCO_NATIVE_RESULTS }}/CocoPermissionSpaceUITests.xcresult
+            ${{ env.COCO_NATIVE_RESULTS }}/validation.json
+          if-no-files-found: warn
+          retention-days: 7
+
+  full-quality:
+    # Explicit, additional acceptance only. Never run PR code from a
+    # foreign fork or a public repository on the dedicated Mac.
+    needs: [preflight, simulator]
+    if: >-
+      github.event.repository.private == true &&
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      contains(github.event.pull_request.labels.*.name, 'full-native-acceptance')
+    runs-on: [self-hosted, macOS, ARM64, coco-ios27]
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+          clean: true
+      - name: Create isolated iOS 27 simulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -z "$(git status --porcelain --untracked-files=all)"
+          python3 - <<'PY'
+          import json, os, subprocess, sys
+          sys.path.insert(0, "scripts")
+          from validate_ios import select_xcode
+          _, _, _, _, _, template, dev, _ = select_xcode()
+          env = dict(os.environ, DEVELOPER_DIR=dev)
+          devices = json.loads(subprocess.check_output(
+              ["xcrun", "simctl", "list", "devices", "available", "-j"], env=env, text=True))["devices"]
+          runtime, model = next((runtime, device["deviceTypeIdentifier"])
+                                for runtime, entries in devices.items()
+                                for device in entries if device["udid"] == template)
+          udid = subprocess.check_output(
+              ["xcrun", "simctl", "create", "Coco Full Gate " + os.environ["GITHUB_RUN_ID"], model, runtime],
+              env=env, text=True).strip()
+          with open(os.environ["GITHUB_ENV"], "a") as out:
+              print("DEVELOPER_DIR=" + dev, file=out)
+              print("COCO_FULL_SIMULATOR=" + udid, file=out)
+              print("COCO_FULL_RESULTS=" + os.path.join(os.environ["RUNNER_TEMP"],
+                    "coco-full-" + os.environ["GITHUB_RUN_ID"] + "-" + os.environ["GITHUB_RUN_ATTEMPT"]), file=out)
+          PY
+      - name: Run existing full quality gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcrun simctl boot "$COCO_FULL_SIMULATOR"
+          xcrun simctl bootstatus "$COCO_FULL_SIMULATOR" -b
+          python3 scripts/verify_hermes.py --destination "platform=iOS Simulator,id=$COCO_FULL_SIMULATOR" --self-test --result-dir "$COCO_FULL_RESULTS"
+      - name: Export screenshots and structured test evidence
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "${COCO_FULL_RESULTS:-}" || ! -d "$COCO_FULL_RESULTS/Hermes.xcresult" ]]; then
+            echo "No full gate result bundle was produced."
+            exit 0
+          fi
+          xcrun xcresulttool get test-results tests --path "$COCO_FULL_RESULTS/Hermes.xcresult" > "$COCO_FULL_RESULTS/full-tests.json"
+          xcrun xcresulttool export attachments --path "$COCO_FULL_RESULTS/Hermes.xcresult" --output-path "$COCO_FULL_RESULTS/attachments"
+      - name: Retain full gate evidence
+        if: always() && env.COCO_FULL_RESULTS != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: coco-full-quality-results
+          path: |
+            ${{ env.COCO_FULL_RESULTS }}/Hermes.xcresult
+            ${{ env.COCO_FULL_RESULTS }}/attachments
+            ${{ env.COCO_FULL_RESULTS }}/run.json
+            ${{ env.COCO_FULL_RESULTS }}/tests.json
+            ${{ env.COCO_FULL_RESULTS }}/full-tests.json
+            ${{ env.COCO_FULL_RESULTS }}/xcodebuild.log
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Remove only the disposable simulator created above
+        if: always() && env.COCO_FULL_SIMULATOR != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcrun simctl shutdown "$COCO_FULL_SIMULATOR" || true
+          xcrun simctl delete "$COCO_FULL_SIMULATOR"

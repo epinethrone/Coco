@@ -1,0 +1,12 @@
+// Signing and identity for the app target. Put your own values in
+// Config/Local.xcconfig (ignored by Git); copy Local.xcconfig.example.
+
+DEVELOPMENT_TEAM =
+
+// Derived from the configured team. Existing installations must keep their
+// original bundle ID through COCO_BUNDLE_ID in Local.xcconfig to update in place.
+COCO_BUNDLE_ID = app.coco.hermes.t$(DEVELOPMENT_TEAM)
+
+#include? "Local.xcconfig"
+
+PRODUCT_BUNDLE_IDENTIFIER = $(COCO_BUNDLE_ID)

@@ -1,0 +1,1501 @@
+diff --git a/hermes_cli/coco_admin.py b/hermes_cli/coco_admin.py
+new file mode 100644
+index 0000000000..455af17be0
+--- /dev/null
++++ b/hermes_cli/coco_admin.py
+@@ -0,0 +1,411 @@
++"""Trusted local admin CLI for the installed Coco personalization profile.
++
++Runs as the same OS user that owns the 0700 store root, against the same
++pinned code root and config selection as the dashboard. The dashboard
++process never approves admin actions (its verify_local denies
++everything); every grant, root enrollment, runtime registration, pairing
++ceremony and generation run happens here, in this process, on the
++operator's explicit command.
++"""
++import argparse
++import importlib
++import json
++import os
++import shutil
++import sys
++import time
++
++from hermes_cli.coco_profile_service import (
++    ADMIN_ACTIONS, CONFIG_KEY, load_selection, load_settings, write_settings)
++
++APPLE_PROVIDER = "apple-foundation"
++APPLE_MODEL = "foundation"
++DEFAULT_ENCODER = shutil.which("qrencode") or "/opt/homebrew/bin/qrencode"
++DEFAULT_LIFETIME_MS = 30 * 86400000
++
++
++from typing import NoReturn
++
++
++def _fail(message) -> NoReturn:
++    raise SystemExit(f"coco-admin: {message}")
++
++
++def _admin_verify_local(_db, action, _scope, _details):
++    return action in ADMIN_ACTIONS
++
++
++SOURCES_FILE = "sources.json"
++
++
++def load_sources(store_root):
++    """Host wiring for granted memory/document roots: root_binding_id ->
++    {kind, root, category, files} (document) or {kind, root, categories}
++    (memory). Missing or unreadable file yields {} (never guessed)."""
++    path = store_root / SOURCES_FILE
++    try:
++        data = json.loads(path.read_text())
++    except (OSError, ValueError):
++        return {}
++    return data.get("sources", {}) if isinstance(data, dict) else {}
++
++
++def write_sources(store_root, sources):
++    path = store_root / SOURCES_FILE
++    payload = {"id": "sources", "revision": f"r{int(time.time() * 1000)}",
++               "sources": sources}
++    tmp = path.with_suffix(".tmp")
++    tmp.write_text(json.dumps(payload, ensure_ascii=True, indent=2))
++    os.replace(tmp, path)
++
++
++COLLECTORS_FILE = "collectors.json"
++
++
++def load_collector_config(store_root):
++    """Host collector config (owner-chosen providers only), or None when
++    absent. Never treats configured account access as a grant: the config
++    only names families; a grant is still required to fetch any of them."""
++    path = store_root / COLLECTORS_FILE
++    try:
++        data = json.loads(path.read_text())
++    except (OSError, ValueError):
++        return None
++    return data if isinstance(data, dict) else None
++
++
++def _mcp_transport(provider, tool, arguments):
++    # Host wiring for the MCP read transport is deferred: no live MCP grant
++    # exists today, so build_collectors never attaches this to a descriptor.
++    raise RuntimeError("MCP transport requires host wiring (no live MCP grant)")
++
++
++class _Session:
++    """One pinned profile service opened for a single admin command."""
++
++    def __init__(self):
++        self.selection = load_selection()
++        if self.selection is None:
++            _fail(f"{CONFIG_KEY} is not enabled or did not validate")
++        from hermes_cli.coco_profile_service import open_profile
++
++        initialize = not (self.selection.store_root / "scope-v1.sqlite3").exists()
++        self._context = open_profile(self.selection, initialize=initialize, admin=True)
++        self.service, self.resolve = self._context.__enter__()
++        package = type(self.service.store).__module__.rsplit(".", 1)[0]
++        self.generation = importlib.import_module(package + ".generation")
++        self.pipeline = importlib.import_module(package + ".generation_pipeline")
++        self.runtime = importlib.import_module(package + ".generation_runtime")
++        self.admin = importlib.import_module(package + ".admin")
++        self.store = self.service.store
++
++    def close(self):
++        self._context.__exit__(None, None, None)
++
++    def __enter__(self):
++        return self
++
++    def __exit__(self, *_):
++        self.close()
++
++    def live_grant(self, grant_id):
++        row = self.store.db.execute("SELECT * FROM source_grants WHERE id=?", (grant_id,)).fetchone()
++        if row is None or row["state"] != "active":
++            _fail(f"no active grant {grant_id}")
++        return self.store._grant_wire(row)
++
++    def bind_root(self, grant, absolute, kind):
++        return self.pipeline.bind_root(self.store, grant, absolute, kind,
++                                       admin_allowed=lambda *_: True,
++                                       verify_local=_admin_verify_local)
++
++    def settings(self):
++        return load_settings(self.selection.store_root)
++
++
++def cmd_settings(args):
++    selection = load_selection()
++    if selection is None:
++        _fail(f"{CONFIG_KEY} is not enabled or did not validate")
++    if args.show:
++        print(json.dumps(load_settings(selection.store_root), ensure_ascii=True, indent=2))
++        return 0
++    revision = f"r{int(time.time() * 1000)}"
++    write_settings(selection.store_root, {
++        "id": "settings", "revision": revision,
++        "enabled": args.enabled, "feed_enabled": args.feed_enabled,
++        "ideas_enabled": args.ideas_enabled,
++        "excluded_categories": sorted(set(args.exclude or ()))})
++    print("settings written:", revision)
++    return 0
++
++
++def cmd_status(args):
++    with _Session() as session:
++        row = session.store.db.execute("SELECT * FROM scope WHERE singleton=1").fetchone()
++        print("scope:", json.dumps(dict(row), ensure_ascii=True))
++        print("settings:", json.dumps(session.settings(), ensure_ascii=True))
++        for table in ("enrollments", "source_grants", "generation_runtimes", "generation_jobs"):
++            rows = session.store.db.execute(f"SELECT * FROM {table}").fetchall()
++            print(f"{table}: {len(rows)}")
++            for record in rows:
++                print(" ", json.dumps(dict(record), ensure_ascii=True))
++    return 0
++
++
++def cmd_pair(args):
++    with _Session() as session:
++        session.service.pair(endpoint=args.endpoint, profile=args.profile,
++                             lifetime_ms=args.lifetime_ms, tty_in=sys.stdin,
++                             tty_out=sys.stdout, encoder=args.encoder)
++    return 0
++
++
++def cmd_invite_iphone(args):
++    from hermes_cli.web_routers.coco_device_enroll import configured_endpoint, issue_invitation
++
++    if not sys.stdin.isatty() or not sys.stdout.isatty():
++        _fail("iPhone invitations require a local terminal")
++    endpoint = configured_endpoint()
++    if endpoint is None:
++        _fail("iPhone invitations require dashboard.public_url to be an HTTPS origin")
++    with _Session() as session:
++        if session.selection.subject[0] != "basic":
++            _fail("iPhone enrollment requires a selected Basic dashboard owner")
++        from host.personalization.composition import terminal_qr
++        invitation = issue_invitation(session.service, endpoint=endpoint,
++            profile=session.selection.profile, lifetime_ms=DEFAULT_LIFETIME_MS,
++            feed_language=args.feed_language)
++        terminal_qr(invitation, sys.stdout, args.encoder)
++    print("Scan in Settings → Devices → Pair this iPhone. The invitation expires in five minutes.")
++    return 0
++
++
++def cmd_grant_source(args):
++    with _Session() as session:
++        grant = session.store.grant_verified(source_id=args.source, adapter_id=args.adapter,
++                                             provider_id=args.provider,
++                                             root_binding_id=args.root_binding,
++                                             operations=["read", "index", "synthesize"],
++                                             allowed_sensitivity=["ordinary", "personal"])
++        session.bind_root(grant, args.root, args.kind)
++        sources = load_sources(session.selection.store_root)
++        sources[args.root_binding] = {"kind": args.kind, "root": args.root}
++        write_sources(session.selection.store_root, sources)
++        print(json.dumps({"grant_id": grant["id"], "grant_revision": grant["revision"],
++                          "root_binding_id": grant["root_binding_id"], "kind": args.kind},
++                         ensure_ascii=True))
++    return 0
++
++
++# Channels to always follow (names from host/personalization/channel_registry.py).
++# Empty: channels are picked from the owner's own signals.
++PUBLISHER_TOPICS = ()
++
++
++def cmd_grant_publisher(args):
++    with _Session() as session:
++        grant = session.store.grant_verified(
++            source_id="publisher-feeds", adapter_id="web-discovery",
++            provider_id="publisher-feeds",
++            root_binding_id="publisher-feeds-root",
++            operations=["discover", "read", "index", "synthesize"],
++            allowed_sensitivity=["ordinary"])
++        session.pipeline.bind_web_discovery(
++            session.store, grant, verify_local=_admin_verify_local)
++        print(json.dumps({"grant_id": grant["id"],
++                          "grant_revision": grant["revision"]},
++                         ensure_ascii=True))
++    return 0
++
++
++def cmd_register_runtime(args):
++    with _Session() as session:
++        digests = [session.runtime.program_digest(args.program)[0]]
++        with session.store.host_operation(session.store.worker_scope()) as db:
++            record = session.generation.register_runtime(
++                db, session.store.current_scope(db), provider_id=args.provider,
++                model_id=args.model, program_digests=digests,
++                verify_local=_admin_verify_local)
++        print(json.dumps({key: record[key] for key in ("id", "revision", "provider_id", "model_id")},
++                         ensure_ascii=True))
++    return 0
++
++
++def cmd_collect_memory(args):
++    with _Session() as session:
++        grant = session.live_grant(args.grant_id)
++        settings = session.settings()
++        root = session.bind_root(grant, args.root, "memory")
++        counts = session.pipeline.collect_memory(session.store, grant, root, args.category,
++                                                 enabled=lambda _category: settings.get("enabled") is True)
++        sources = load_sources(session.selection.store_root)
++        entry = sources.get(grant["root_binding_id"], {})
++        entry["kind"] = "memory"
++        entry["root"] = args.root
++        categories = entry.setdefault("categories", [])
++        if args.category not in categories:
++            categories.append(args.category)
++        sources[grant["root_binding_id"]] = entry
++        write_sources(session.selection.store_root, sources)
++        print(json.dumps(counts, ensure_ascii=True))
++    return 0
++
++
++def cmd_collect_documents(args):
++    if len(args.file) > 16:
++        _fail("at most 16 files per collection")
++    mapping = {key: relative for key, relative in args.file}
++    if len(mapping) != len(args.file):
++        _fail("duplicate file keys")
++    with _Session() as session:
++        grant = session.live_grant(args.grant_id)
++        root = session.bind_root(grant, args.root, "document")
++        counts = session.pipeline.collect_documents(
++            session.store, grant, root, args.category, tuple(mapping),
++            resolve_path=lambda key: mapping.get(key[-1]))
++        sources = load_sources(session.selection.store_root)
++        sources[grant["root_binding_id"]] = {
++            "kind": "document", "root": args.root,
++            "category": args.category, "files": mapping}
++        write_sources(session.selection.store_root, sources)
++        print(json.dumps(counts, ensure_ascii=True))
++    return 0
++
++
++def cmd_run(args):
++    with _Session() as session:
++        from personalization import regions  # from the pinned code root
++
++        def verify_isolation(runtime_record):
++            # The installed OS-enforced deny-egress is the sandbox-exec
++            # NATIVE_PROFILE kernel seatbelt wrap run_local applies to the
++            # native Mach-O adapter; only the registered Apple runtime may
++            # ever spawn.
++            return (runtime_record.get("provider_id") == APPLE_PROVIDER
++                    and runtime_record.get("model_id") == APPLE_MODEL)
++
++        publisher = None
++        recollect = None
++        collectors = None
++        if args.surface == "feed":
++            row = session.store.db.execute(
++                "SELECT id FROM source_grants WHERE source_id=? AND state=?",
++                ("publisher-feeds", "active")).fetchone()
++            if row is not None:
++                publisher = {"grant": session.live_grant(row["id"]),
++                             "topics": PUBLISHER_TOPICS or None}
++            # Re-collect already-granted memory/document sources before the
++            # lease so a changed authorized document reaches this edition
++            # without a manual collection. Never treats configured account
++            # access as a grant: only granted roots with host wiring are
++            # re-collected; everything else is skipped, not guessed.
++            granted = session.pipeline.granted_sources(session.store)
++            registry = load_sources(session.selection.store_root)
++            settings = session.settings()
++            recollect = session.pipeline.build_recollection(
++                session.store, granted, registry,
++                live_grant=session.live_grant,
++                enabled=lambda _category: settings.get("enabled") is True)
++            # Authorized connector descriptors: a configured family is only
++            # fetched when it has a live grant; otherwise grant=None and its
++            # transport is never called. The MCP transport itself is host
++            # wiring (deferred): no live MCP grant exists today, so it is
++            # never invoked.
++            collector_config = load_collector_config(session.selection.store_root)
++            if collector_config:
++                configured = session.admin.validate_collector_config(collector_config)
++                collectors = session.admin.build_collectors(
++                    granted, configured["collectors"],
++                    transport=_mcp_transport,
++                    live_grant=session.live_grant)
++        result = session.pipeline.run_surface(session.store, args.surface, args.slot,
++                                              program_paths=[args.program],
++                                              verify_isolation=verify_isolation,
++                                              edition_kind="manual",
++                                              timezone=args.timezone or regions.timezone_name(),
++                                              max_items=args.max_items, sandbox=True,
++                                              publisher=publisher, recollect=recollect,
++                                              collectors=collectors)
++        result.pop("receipt", None)  # counts only; never dump published text
++        print(json.dumps(result, ensure_ascii=True))
++        return 0 if result.get("outcome") in ("published", "replayed") else 1
++
++
++def build_parser():
++    parser = argparse.ArgumentParser(prog="coco-admin", description=__doc__)
++    sub = parser.add_subparsers(dest="command", required=True)
++
++    settings = sub.add_parser("settings", help="write or show the settings file")
++    settings.add_argument("--enabled", action="store_true")
++    settings.add_argument("--feed-enabled", action="store_true")
++    settings.add_argument("--ideas-enabled", action="store_true")
++    settings.add_argument("--exclude", action="append", default=[])
++    settings.add_argument("--show", action="store_true")
++    settings.set_defaults(func=cmd_settings)
++
++    sub.add_parser("status", help="scope, settings, enrollments, grants, jobs").set_defaults(func=cmd_status)
++
++    pair = sub.add_parser("pair", help="interactive QR pairing ceremony")
++    pair.add_argument("--endpoint", required=True)
++    pair.add_argument("--profile", default="default")
++    pair.add_argument("--lifetime-ms", type=int, default=DEFAULT_LIFETIME_MS)
++    pair.add_argument("--encoder", default=DEFAULT_ENCODER)
++    pair.set_defaults(func=cmd_pair)
++
++    invite = sub.add_parser("invite-iphone", help="show a single-scan invitation for the signed-in iPhone")
++    invite.add_argument("--encoder", default=DEFAULT_ENCODER)
++    invite.add_argument("--feed-language", action="store_true",
++                        help="include the signed Feed language route (compatible iPhone build required)")
++    invite.set_defaults(func=cmd_invite_iphone)
++
++    grant = sub.add_parser("grant-source", help="grant a local evidence source and bind its root")
++    grant.add_argument("--source", required=True)
++    grant.add_argument("--adapter", default="local-files")
++    grant.add_argument("--provider", default="host-local")
++    grant.add_argument("--root-binding", required=True)
++    grant.add_argument("--kind", required=True, choices=["memory", "document"])
++    grant.add_argument("--root", required=True)
++    grant.set_defaults(func=cmd_grant_source)
++    sub.add_parser("grant-publisher", help="grant approved publisher feeds").set_defaults(func=cmd_grant_publisher)
++
++    runtime_cmd = sub.add_parser("register-runtime", help="register the local inference program")
++    runtime_cmd.add_argument("--program", required=True)
++    runtime_cmd.add_argument("--provider", default=APPLE_PROVIDER)
++    runtime_cmd.add_argument("--model", default=APPLE_MODEL)
++    runtime_cmd.set_defaults(func=cmd_register_runtime)
++
++    memory = sub.add_parser("collect-memory", help="collect one native memory file")
++    memory.add_argument("--grant-id", required=True)
++    memory.add_argument("--root", required=True)
++    memory.add_argument("--category", required=True, choices=["user_memory", "agent_memory"])
++    memory.set_defaults(func=cmd_collect_memory)
++
++    documents = sub.add_parser("collect-documents", help="collect selected documents")
++    documents.add_argument("--grant-id", required=True)
++    documents.add_argument("--root", required=True)
++    documents.add_argument("--category", required=True,
++                           choices=["vault", "notes", "journals", "documents", "files"])
++    documents.add_argument("--file", action="append", nargs=2, metavar=("KEY", "RELATIVE"),
++                           required=True)
++    documents.set_defaults(func=cmd_collect_documents)
++
++    run = sub.add_parser("run", help="one generation run for a surface slot")
++    run.add_argument("--surface", required=True, choices=["feed", "ideas"])
++    run.add_argument("--slot", default="manual")
++    run.add_argument("--program", required=True)
++    run.add_argument("--timezone", help="IANA name; defaults to this computer's")
++    run.add_argument("--max-items", type=int, default=3,
++                     help="candidates per run (ADR-072 caps at 8; fewer keeps the "
++                          "on-device run inside the 30s inference deadline)")
++    run.set_defaults(func=cmd_run)
++    return parser
++
++
++def main(argv=None):
++    args = build_parser().parse_args(argv)
++    return args.func(args)
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+diff --git a/hermes_cli/coco_profile_service.py b/hermes_cli/coco_profile_service.py
+new file mode 100644
+index 0000000000..a100299968
+--- /dev/null
++++ b/hermes_cli/coco_profile_service.py
+@@ -0,0 +1,294 @@
++"""Installed binding: one dashboard subject, one pinned Coco profile.
++
++Opt-in via the ``coco_personalization`` config section::
++
++    coco_personalization:
++      enabled: true
++      code_root: /home/you/.hermes/coco-personalization/code
++      store_root: /home/you/.hermes/coco-personalization/store
++      subject: {provider: basic, issuer: "", org_id: "", user_id: you}
++      profile: default
++
++The pinned code root supplies the personalization package; the 0700 store
++root holds the private scope DB, the installation signing key and the
++validated settings file. The resolver is attached to ``app.state`` only
++while the service is open, and teardown always removes it. No request
++parameter can select identity, key, root or settings: the selection is
++config-fixed, and a missing or malformed anything fails closed.
++"""
++from contextlib import contextmanager
++from dataclasses import dataclass
++from types import SimpleNamespace
++import hashlib
++import json
++import logging
++import os
++from pathlib import Path
++import stat
++import sys
++from typing import Any, Callable, Iterator, Optional
++
++logger = logging.getLogger("hermes_cli.coco_profile_service")
++
++CONFIG_KEY = "coco_personalization"
++KEY_NAME = "installation_key"
++SETTINGS_NAME = "settings.json"
++IDENT_PATTERN = __import__("re").compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
++CATEGORY_PATTERN = __import__("re").compile(r"[a-z][a-z0-9_]{0,63}\Z")
++SETTINGS_DISABLED = {"id": "settings", "revision": "disabled", "enabled": False,
++                     "feed_enabled": False, "ideas_enabled": False, "excluded_categories": []}
++# The trusted local admin adapter (same OS user, 0700 store, pinned code)
++# approves exactly these in-process authority actions. The dashboard process
++# (admin=False) denies every delegated action; enrollment over the HTTP API
++# uses a per-request adapter that approves only "enroll", gated by the
++# verified dashboard session on /api/coco/device-enroll.
++ADMIN_ACTIONS = frozenset(("source_grant", "source_revoke", "evidence_root",
++                           "local_inference_runtime", "rotate", "revoke",
++                           "feed_device_language_approval"))
++
++
++def _require(condition: bool, message: str) -> None:
++    if not condition:
++        raise ValueError(message)
++
++
++@dataclass(frozen=True)
++class Selection:
++    code_root: Path
++    store_root: Path
++    subject: tuple[str, str, str, str]
++    profile: str
++
++
++def _validated_selection(section: Any) -> Optional[Selection]:
++    _require(isinstance(section, dict), "section must be a mapping")
++    _require(section.get("enabled") is True, "enabled must be true")
++    code_root, store_root = section.get("code_root"), section.get("store_root")
++    _require(isinstance(code_root, str) and code_root.startswith("/"), "code_root must be absolute")
++    _require(isinstance(store_root, str) and store_root.startswith("/"), "store_root must be absolute")
++    subject = section.get("subject")
++    _require(isinstance(subject, dict), "subject must be a mapping")
++    fields = tuple(subject.get(name) for name in ("provider", "issuer", "org_id", "user_id"))
++    _require(all(isinstance(value, str) and len(value) <= 1024 for value in fields), "subject fields must be strings")
++    _require(bool(fields[0]) and bool(fields[3]), "subject provider and user_id are required")
++    profile = section.get("profile")
++    _require(isinstance(profile, str) and IDENT_PATTERN.fullmatch(profile) is not None, "invalid profile id")
++    code, store = Path(code_root), Path(store_root)
++    _require((code / "host" / "personalization" / "dashboard_profile.py").is_file(), "code_root is not a Coco code root")
++    _require(store.is_dir(), "store_root must exist")
++    return Selection(code_root=code, store_root=store, subject=fields, profile=profile)
++
++
++def load_selection(config: Optional[dict] = None) -> Optional[Selection]:
++    """The trusted host selection, or None when the feature is off/broken."""
++    if config is None:
++        from hermes_cli.config import load_config
++
++        config = load_config()
++    section = config.get(CONFIG_KEY)
++    if section is None:
++        return None
++    try:
++        return _validated_selection(section)
++    except ValueError as error:
++        logger.error("Coco personalization config rejected (%s); reads stay unavailable", error)
++        return None
++
++
++def _private_file(path: Path) -> bool:
++    info = path.stat()
++    return (stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
++            and stat.S_IMODE(info.st_mode) == 0o600 and info.st_nlink == 1)
++
++
++def load_installation_key(store_root: Path, *, initialize: bool):
++    """The host installation signing key: 32 raw bytes, 0600, no symlinks."""
++    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
++
++    path = store_root / KEY_NAME
++    if path.exists():
++        if not path.is_symlink() and _private_file(path) and path.stat().st_size == 32:
++            return Ed25519PrivateKey.from_private_bytes(path.read_bytes())
++        raise ValueError("installation key is missing, unsafe or malformed")
++    if not initialize:
++        raise ValueError("installation key does not exist")
++    from cryptography.hazmat.primitives import serialization
++
++    os.makedirs(store_root, mode=0o700, exist_ok=True)
++    key = Ed25519PrivateKey.generate()
++    raw = key.private_bytes(serialization.Encoding.Raw, serialization.PrivateFormat.Raw,
++                            serialization.NoEncryption())
++    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
++    try:
++        os.write(fd, raw)
++        os.fsync(fd)
++    finally:
++        os.close(fd)
++    return key
++
++
++def validate_settings(value: Any) -> Optional[dict]:
++    """personalization_settings v1; anything else fails closed to disabled."""
++    try:
++        _require(isinstance(value, dict), "settings must be an object")
++        _require(set(value) == {"id", "revision", "enabled", "feed_enabled",
++                                "ideas_enabled", "excluded_categories"}, "settings keys are wrong")
++        for name in ("id", "revision"):
++            _require(isinstance(value[name], str) and IDENT_PATTERN.fullmatch(value[name]) is not None,
++                     f"invalid settings {name}")
++        for name in ("enabled", "feed_enabled", "ideas_enabled"):
++            _require(value[name] is True or value[name] is False, f"settings {name} must be a boolean")
++        categories = value["excluded_categories"]
++        _require(isinstance(categories, list) and len(categories) <= 128, "excluded_categories must be a bounded list")
++        _require(all(isinstance(item, str) and CATEGORY_PATTERN.fullmatch(item) is not None
++                     for item in categories) and len(set(categories)) == len(categories), "invalid category")
++        return dict(value)
++    except ValueError:
++        return None
++
++
++def load_settings(store_root: Path) -> dict:
++    """The validated settings snapshot; unreadable or invalid means disabled."""
++    path = store_root / SETTINGS_NAME
++    try:
++        if path.is_symlink() or not _private_file(path):
++            return dict(SETTINGS_DISABLED)
++        value = json.loads(path.read_text(encoding="utf-8"))
++    except (OSError, ValueError):
++        return dict(SETTINGS_DISABLED)
++    return validate_settings(value) or dict(SETTINGS_DISABLED)
++
++
++def write_settings(store_root: Path, settings: dict) -> None:
++    value = validate_settings(settings)
++    if value is None:
++        raise ValueError("settings do not satisfy the personalization_settings v1 contract")
++    path = store_root / SETTINGS_NAME
++    if path.exists() and (path.is_symlink() or not _private_file(path)):
++        raise ValueError("existing settings file is unsafe")
++    body = (json.dumps(value, ensure_ascii=True, separators=(",", ":")) + "\n").encode("utf-8")
++    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
++    try:
++        os.write(fd, body)
++        os.fsync(fd)
++    finally:
++        os.close(fd)
++
++
++from hermes_cli.install_identity import get_install_id
++
++def _import_profile_package(code_root: Path):
++    """Import the pinned Coco host package from its 0700 code root."""
++    root = str(code_root)
++    for entry in sys.path:
++        if entry == root:
++            break
++    else:
++        sys.path.insert(0, root)
++    from host.personalization import dashboard_profile as module
++
++    return module
++
++
++def scope_identity_for(module, installation_id: str, subject: tuple[str, str, str, str], profile: str):
++    principal = module.principal_id(*subject)
++    digest = hashlib.sha256(("coco-scope-v1\0" + json.dumps(
++        [installation_id, principal, profile], ensure_ascii=True, separators=(",", ":"))).encode("utf-8")).hexdigest()
++    return module.ScopeIdentity(installation_id, principal, profile, digest)
++
++
++@contextmanager
++def open_profile(selection: Selection, *, initialize: bool, admin: bool = False):
++    """Open the pinned profile service; yields ``(service, resolve)``.
++
++    ``admin=True`` marks the trusted local admin adapter (same OS user,
++    0700 store): its verify_local approves exactly the in-process
++    ADMIN_ACTIONS. The dashboard process (admin=False) denies every
++    delegated action. The iPhone route verifies a dashboard invitation and
++    uses a separate, request-local enrollment-only transaction adapter.
++    """
++    from hermes_cli.install_identity import get_install_id
++    from cryptography.hazmat.primitives import serialization
++
++    installation_id = get_install_id()
++    if not installation_id:
++        raise ValueError("no stable installation id")
++    module = _import_profile_package(selection.code_root)
++
++    identity = scope_identity_for(module, installation_id, selection.subject, selection.profile)
++    key = load_installation_key(selection.store_root, initialize=initialize)
++    public = key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
++    root = selection.store_root
++    settings = load_settings(root)
++
++    def current():
++        return identity  # config-fixed selection; never request data
++
++    def verify_binding(candidate, candidate_public, candidate_root):
++        return (candidate is identity and candidate_public == public
++                and Path(candidate_root) == root)
++
++    def verify_local(_db, action, _scope, _details):
++        return admin and action in ADMIN_ACTIONS
++
++    def preferences(_db, _scope):
++        return dict(settings)
++
++    with module.dashboard_profile(root, identity, key, current=current, verify_binding=verify_binding,
++                                  verify_local=verify_local, settings=preferences,
++                                  initialize=initialize) as (service, resolve):
++        yield service, resolve
++
++
++def mount(app) -> Optional[Callable[[], None]]:
++    """Attach the live resolver to ``app.state`` when config enables it.
++
++    Returns the teardown callable, or None when the service is off or
++    failed to open (the reserved routes then stay at 503 and nothing else
++    changes).
++    """
++    selection = load_selection()
++    if selection is None:
++        return None
++    initialize = not (selection.store_root / "scope-v1.sqlite3").exists()
++    context = None
++    try:
++        context = open_profile(selection, initialize=initialize, admin=False)
++        _service, resolve = context.__enter__()
++    except Exception:
++        logger.exception("Coco personalization profile service failed to open; reads stay unavailable")
++        if context is not None:
++            context.__exit__(None, None, None)
++        return None
++    app.state.coco_profile_ingress = resolve
++    module = _import_profile_package(selection.code_root)
++    installation_id = get_install_id()
++    assert installation_id, "installation id missing after open_profile"
++    identity = scope_identity_for(module, installation_id, selection.subject, selection.profile)
++    key = load_installation_key(selection.store_root, initialize=False)
++    public = key.public_key().public_bytes(
++        __import__("cryptography.hazmat.primitives.serialization", fromlist=["Encoding"]).Encoding.Raw,
++        __import__("cryptography.hazmat.primitives.serialization", fromlist=["PublicFormat"]).PublicFormat.Raw)
++
++    def _verify_binding(candidate, candidate_public, candidate_root):
++        return (candidate is identity and candidate_public == public
++                and Path(candidate_root) == selection.store_root)
++
++    app.state.coco_profile = SimpleNamespace(
++        root=selection.store_root,
++        identity=identity,
++        key=key,
++        verify_binding=_verify_binding,
++        selection=selection,
++        profile_id=selection.profile,
++        installation_id=installation_id,
++    )
++
++    def unmount() -> None:
++        if getattr(app.state, "coco_profile_ingress", None) is resolve:
++            del app.state.coco_profile_ingress
++        if getattr(app.state, "coco_profile", None) is not None:
++            del app.state.coco_profile
++        context.__exit__(None, None, None)
++
++    return unmount
+diff --git a/hermes_cli/coco_reads.py b/hermes_cli/coco_reads.py
+new file mode 100644
+index 0000000000..cd5b718aee
+--- /dev/null
++++ b/hermes_cli/coco_reads.py
+@@ -0,0 +1,112 @@
++"""Coco signed reads: after dashboard authentication, before plugin buffering."""
++import hmac
++import re
++import time
++from starlette.responses import Response
++from hermes_cli.dashboard_auth.base import Session
++
++PREFIX = '/api/plugins/coco-personalization'
++DEVICE_ENROLL_PATH = '/api/coco/device-enroll'
++ROUTES = {PREFIX + '/v1/bootstrap', PREFIX + '/v1/sync', PREFIX + '/v1/settings'}
++
++
++def _native_admission(scope, headers, session):
++    """The outer gate has already verified the session. Reject mixed carriers.
++
++    Do not copy the jar, login or session to the read service. A browser page
++    cannot opt into this path. The enrolled signature is still mandatory.
++    """
++    names = [name for name, _ in headers]
++    if b'cookie' not in names:
++        return names.count(b'authorization') == 1
++    if (names.count(b'cookie') != 1 or b'authorization' in names or scope.get('scheme') != 'https'
++            or session.provider != 'basic' or not session.access_token or b'referer' in names
++            or any(n.startswith(b'sec-fetch-') for n in names)):
++        return False
++    seen = set()
++    for field in dict(headers)[b'cookie'].split(b';'):
++        name, sep, value = field.strip().partition(b'=')
++        if (not sep or not value or name in seen or name not in
++                (b'__Host-hermes_session_at', b'__Host-hermes_session_rt', b'__Host-hermes_session_provider')):
++            return False
++        seen.add(name)
++        # Starlette's Secure Basic cookies can quote padded values. Decode only
++        # simple RFC cookie quoting; never accept escapes or a different token.
++        if value.startswith(b'"'):
++            if not re.fullmatch(rb'"[A-Za-z0-9._=-]+"', value):
++                return False
++            value = value[1:-1]
++        if name == b'__Host-hermes_session_at' and not hmac.compare_digest(value, session.access_token.encode()):
++            return False
++        if name == b'__Host-hermes_session_provider' and value != b'basic':
++            return False
++    return b'__Host-hermes_session_at' in seen
++
++
++def reserved(path):
++    return path == PREFIX or path.startswith(PREFIX + '/')
++
++
++class PrivateResponses:
++    """Also cover rejections from outer auth and host middleware."""
++    def __init__(self, app):
++        self.app = app
++
++    async def __call__(self, scope, receive, send):
++        if scope['type'] != 'http' or not (reserved(scope['path']) or scope['path'] == DEVICE_ENROLL_PATH):
++            return await self.app(scope, receive, send)
++
++        async def private(event):
++            if event['type'] == 'http.response.start':
++                headers = [(n, v) for n, v in event.get('headers', ()) if n.lower() != b'cache-control']
++                event = dict(event, headers=headers + [(b'cache-control', b'no-store, private')])
++            await send(event)
++        await self.app(scope, receive, private)
++
++
++class CocoReads:
++    """Only a local binding can resolve an authenticated subject to a profile.
++
++    Never pass a request, session credential or caller-selected profile to the
++    resolver. Its result must be the current per-owner CocoReadIngress.
++    """
++    def __init__(self, app):
++        self.app = app
++
++    async def __call__(self, scope, receive, send):
++        if scope['type'] != 'http' or not reserved(scope['path']):
++            return await self.app(scope, receive, send)
++        path = scope['path']
++        async def refuse(status):
++            await Response(status_code=status, headers={'Cache-Control': 'no-store, private'})(scope, receive, send)
++        if path not in ROUTES or scope.get('raw_path') != path.encode() or scope.get('query_string'):
++            return await refuse(404)
++        if scope.get('method') != 'POST':
++            return await refuse(405)
++        state = scope.get('state', {})
++        session = state.get('session')
++        owner = scope['app'].state
++        headers = [(n.lower(), v) for n, v in scope['headers']]
++        names = [name for name, _ in headers]
++        if (getattr(owner, 'auth_required', False) is not True or not isinstance(session, Session)
++                or not session.user_id or not session.provider or session.expires_at <= time.time()
++                or session.provider == 'session-token' or state.get('native_http_principal')
++                or state.get('token_authenticated') or not _native_admission(scope, headers, session)
++                or any(n in names for n in (b'origin', b'x-hermes-session-token',
++                    b'x-hermes-gateway-ticket', b'proxy-authorization', b'content-encoding'))):
++            return await refuse(401)
++        resolve = getattr(owner, 'coco_profile_ingress', None)
++        if not callable(resolve):
++            return await refuse(503)
++        try:
++            ingress = resolve(session.provider, session.issuer, session.org_id, session.user_id)
++        except Exception:
++            return await refuse(503)
++        if not callable(ingress):
++            return await refuse(403)
++        route = path[len(PREFIX):]
++        safe = [(n, v) for n, v in headers if n.startswith(b'x-coco-') or n in
++                (b'content-type', b'content-length', b'transfer-encoding')]
++        await ingress(dict(type='http', method='POST', path=route, raw_path=route.encode(),
++                           query_string=b'', headers=safe,
++                           coco_feed_language_only=(route == '/v1/settings')), receive, send)
+diff --git a/hermes_cli/web_routers/coco_device_enroll.py b/hermes_cli/web_routers/coco_device_enroll.py
+new file mode 100644
+index 0000000000..5055c903cd
+--- /dev/null
++++ b/hermes_cli/web_routers/coco_device_enroll.py
+@@ -0,0 +1,224 @@
++"""Redeem a local administrator's iPhone invitation using its owner's dashboard session."""
++import asyncio
++import hashlib
++import json
++import logging
++import time
++from urllib.parse import urlsplit
++
++from fastapi import APIRouter, HTTPException, Request
++from starlette.concurrency import run_in_threadpool
++from starlette.requests import ClientDisconnect
++from starlette.responses import JSONResponse
++
++from hermes_cli.coco_reads import DEVICE_ENROLL_PATH, PREFIX, _native_admission
++from hermes_cli.dashboard_auth.base import Session
++
++_LOG = logging.getLogger(__name__)
++ROUTES = ("/v1/bootstrap", "/v1/sync")
++FEED_LANGUAGE_ROUTES = ("/v1/bootstrap", "/v1/settings", "/v1/sync")
++KIND = "coco_dashboard_pairing_invitation"
++DOMAIN = b"COCO-DASHBOARD-PAIRING-INVITATION-V1"
++MAX_BODY = 4096
++_SCOPE_FIELDS = ("installation_id", "principal_id", "profile_id", "scope_id", "authorization_epoch")
++router = APIRouter()
++
++
++def _origin(value):
++    """Origin tuple; no credentials, aliases to another path, or client forwarding fields."""
++    try:
++        url = urlsplit(value)
++        if (url.scheme == "https" and url.hostname and url.username is None and url.password is None
++                and url.path in ("", "/") and "?" not in value and "#" not in value
++                and (url.port is None or url.port > 0) and value.isascii()
++                and all(0x21 <= ord(c) <= 0x7e and c not in "%\\" for c in value)):
++            return url.hostname, url.port or 443
++    except (TypeError, ValueError):
++        pass
++    return None
++
++
++def configured_endpoint():
++    from hermes_cli.config import load_config
++
++    section = load_config().get("dashboard")
++    url = section.get("public_url") if isinstance(section, dict) else None
++    if not isinstance(url, str) or _origin(url) is None:
++        return None
++    return url.rstrip("/") + PREFIX
++
++
++def _transcript(invitation):
++    from host.personalization.pairing import invitation_transcript
++
++    _, _, fields = invitation_transcript(invitation).partition(b"\n")
++    return DOMAIN + b"\n" + fields
++
++
++def issue_invitation(service, *, endpoint, profile, lifetime_ms, feed_language=False):
++    """Local CLI only. Never exposed as an HTTP operation or an offline SAS invite."""
++    from host.personalization.coco_worker import b64, require
++    from host.personalization.pairing import PAIRING_TTL_MS, PairingCeremony
++
++    require(type(lifetime_ms) is int and lifetime_ms >= PAIRING_TTL_MS)
++    ceremony = PairingCeremony.begin(service.store, service.authority, endpoint=endpoint,
++        hermes_profile=profile, routes=FEED_LANGUAGE_ROUTES if feed_language else ROUTES,
++        enrollment_lifetime_ms=lifetime_ms)
++    try:
++        invitation = json.loads(ceremony.invitation_bytes())
++        invitation["kind"] = KIND
++        invitation["signature"] = b64(service.store.installation_key.sign(_transcript(invitation)))
++        return json.dumps(invitation, separators=(",", ":"), sort_keys=True).encode("ascii")
++    finally:
++        ceremony.cancel()
++
++
++def _redeem(profile, raw, *, endpoint, admission_current):
++    from cryptography.exceptions import InvalidSignature
++    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
++    from host.personalization.coco_worker import (Denied, MAX_ENROLLMENT_MS, ScopeStore,
++        b64, decode64, ident, key_bytes, require, timestamp_ms)
++    from host.personalization.generation import invalidate
++    from host.personalization.pairing import (HEX32, INVITATION_KEYS, PAIRING_TTL_MS,
++        RESPONSE_KEYS, _strict_json, proof_transcript, receipt_transcript)
++
++    envelope = _strict_json(raw, {"version", "invitation", "response"})
++    require(type(envelope["invitation"]) is str and type(envelope["response"]) is str)
++    try:
++        invite = _strict_json(envelope["invitation"].encode("utf-8"), INVITATION_KEYS)
++        proof = _strict_json(envelope["response"].encode("utf-8"), RESPONSE_KEYS)
++    except UnicodeError:
++        raise Denied("invalid_request") from None
++    require(invite["kind"] == KIND and proof["kind"] == "coco_pairing_response")
++    pairing_id = invite["pairing_id"]
++    require(type(pairing_id) is str and HEX32.fullmatch(pairing_id) and proof["pairing_id"] == pairing_id)
++    for key in (*_SCOPE_FIELDS[:4], "hermes_profile"):
++        ident(invite[key])
++    require(type(invite["authorization_epoch"]) is int and invite["authorization_epoch"] > 0)
++    require(invite["endpoint"] == endpoint and invite["hermes_profile"] == profile.profile_id
++            and invite["routes"] in (list(ROUTES), list(FEED_LANGUAGE_ROUTES)), "forbidden")
++    routes = tuple(invite["routes"])
++    require(all(type(msg[field]) is str for msg, field in ((invite, "challenge"),
++        (invite, "installation_public_key"), (invite, "signature"),
++        (proof, "device_public_key"), (proof, "signature"))))
++    decode64(invite["challenge"], 32)
++    public = key_bytes(profile.key.public_key())
++    require(decode64(invite["installation_public_key"], 32) == public, "forbidden")
++    device_text = proof["device_public_key"]
++    device = decode64(device_text, 32)
++    require(device != public, "forbidden")
++    issued, expires, enrollment_expires = (timestamp_ms(invite[k]) for k in
++        ("issued_at", "expires_at", "enrollment_expires_at"))
++    require(0 < expires - issued <= PAIRING_TTL_MS and
++            expires <= enrollment_expires <= issued + MAX_ENROLLMENT_MS)
++    require(issued <= time.time_ns() // 1_000_000 < expires, "forbidden")
++    transcript = _transcript(invite)
++    digest = hashlib.sha256(transcript).hexdigest()
++    try:
++        profile.key.public_key().verify(decode64(invite["signature"], 64), transcript)
++        Ed25519PublicKey.from_public_bytes(device).verify(
++            decode64(proof["signature"], 64), proof_transcript(digest, device_text))
++    except (InvalidSignature, ValueError):
++        raise Denied("forbidden") from None
++
++    def authorize(db, action, scope, details):
++        # Compare inside BEGIN IMMEDIATE, after the store's expiry/epoch fence.
++        if (action != "enroll" or db is not store.db or not db.in_transaction
++                or scope != {k: invite[k] for k in _SCOPE_FIELDS}
++                or details != (device, routes, enrollment_expires) or not admission_current()):
++            return False
++        observed = db.execute("SELECT observed_ms FROM scope WHERE singleton=1").fetchone()[0]
++        now_ms = time.time_ns() // 1_000_000
++        if not (issued <= now_ms < expires and observed <= now_ms):
++            return False
++        # First device does not increment the scope epoch. Burn this invitation
++        # on successful COMMIT even for the first device or across a restart.
++        # A failed enrollment rolls back both the grant and the reservation.
++        db.execute("CREATE TABLE IF NOT EXISTS dashboard_pairing_used_v1("
++                   "pairing_id TEXT PRIMARY KEY NOT NULL, expires_ms INTEGER NOT NULL)")
++        db.execute("DELETE FROM dashboard_pairing_used_v1 WHERE expires_ms <= ?", (observed,))
++        return db.execute("INSERT OR IGNORE INTO dashboard_pairing_used_v1 VALUES (?, ?)",
++                          (pairing_id, expires)).rowcount == 1
++
++    with ScopeStore(profile.root, profile.identity, profile.key, verify_binding=profile.verify_binding,
++                    verify_local=authorize, invalidate=invalidate, initialize=False) as store:
++        enrollment_id = store.enroll_verified(device, routes, enrollment_expires)
++        signature = profile.key.sign(receipt_transcript(digest, device_text, enrollment_id))
++    return dict(kind="coco_pairing_receipt", version=1, pairing_id=pairing_id,
++                enrollment_id=enrollment_id, signature=b64(signature))
++
++
++@router.post(DEVICE_ENROLL_PATH)
++async def coco_device_enroll(request: Request) -> JSONResponse:
++    # Deliberately do not use _require_token: it also accepts loopback SPA,
++    # native execution and internal plugin credentials, none of which enroll.
++    state = request.scope.get("state", {})
++    session = state.get("session")
++    app = request.app.state
++    headers = [(n.lower(), v) for n, v in request.scope["headers"]]
++    names = [name for name, _ in headers]
++    if (getattr(app, "auth_required", False) is not True or not isinstance(session, Session)
++            or session.provider != "basic" or not session.user_id or session.expires_at <= time.time()
++            or not _native_admission(request.scope, headers, session) or b"cookie" not in names
++            or state.get("token_authenticated") or state.get("native_http_principal")
++            or state.get("hosted_http_authenticated")
++            or any(n in names for n in (b"origin", b"authorization", b"proxy-authorization",
++                b"x-hermes-session-token", b"x-hermes-gateway-ticket", b"content-encoding"))):
++        raise HTTPException(401, "Sign in to the dashboard")
++    if (request.scope.get("raw_path") != DEVICE_ENROLL_PATH.encode() or request.scope.get("query_string")
++            or request.scope.get("root_path")):
++        raise HTTPException(404)
++    profile = getattr(app, "coco_profile", None)
++    resolve = getattr(app, "coco_profile_ingress", None)
++    if profile is None or not callable(resolve):
++        raise HTTPException(503, "Personalization unavailable")
++    from hermes_cli.coco_profile_service import load_selection
++    from hermes_cli.dashboard_auth.middleware import peek_session
++    subject = (session.provider, session.issuer, session.org_id, session.user_id)
++    if subject != profile.selection.subject or not callable(resolve(*subject)):
++        raise HTTPException(403, "Enrollment refused")
++    endpoint = configured_endpoint()
++    if endpoint is None:
++        raise HTTPException(503, "Personalization unavailable")
++    if (names.count(b"host") != 1 or _origin("https://" + request.headers["host"]) !=
++            _origin(endpoint.removesuffix(PREFIX))):
++        raise HTTPException(403, "Enrollment refused")
++    if names.count(b"content-type") != 1 or request.headers["content-type"] != "application/json":
++        raise HTTPException(415)
++    data = bytearray()
++    try:
++        async with asyncio.timeout(10):
++            async for part in request.stream():
++                if len(part) > MAX_BODY - len(data):
++                    raise HTTPException(413)
++                data.extend(part)
++    except TimeoutError:
++        raise HTTPException(408) from None
++    except ClientDisconnect:
++        raise HTTPException(400) from None
++
++    fresh = peek_session(request)
++    if (not isinstance(fresh, Session) or
++            (fresh.provider, fresh.issuer, fresh.org_id, fresh.user_id) != subject or
++            not _native_admission(request.scope, headers, fresh)):
++        raise HTTPException(401, "Sign in to the dashboard")
++
++    def current():
++        return (getattr(app, "auth_required", False) is True and
++                min(session.expires_at, fresh.expires_at) > time.time()
++                and getattr(app, "coco_profile", None) is profile
++                and getattr(app, "coco_profile_ingress", None) is resolve
++                and callable(resolve(*subject)))
++
++    from host.personalization.coco_worker import Denied
++    try:
++        if load_selection() != profile.selection or configured_endpoint() != endpoint or not current():
++            raise Denied("forbidden")
++        receipt = await run_in_threadpool(_redeem, profile, bytes(data), endpoint=endpoint, admission_current=current)
++    except Denied as error:
++        raise HTTPException({"forbidden": 403, "rate_limited": 429,
++                             "admission_unavailable": 503}.get(error.code, 400), "Enrollment refused") from None
++    except Exception:
++        _LOG.error("Coco enrollment unavailable")
++        raise HTTPException(503, "Personalization unavailable") from None
++    return JSONResponse(receipt)
+diff --git a/hermes_cli/web_server.py b/hermes_cli/web_server.py
+index 22f9cd8660..e37a0cca57 100644
+--- a/hermes_cli/web_server.py
++++ b/hermes_cli/web_server.py
+@@ -298,6 +298,9 @@ from hermes_cli.web_upload_limit import ChatFileUploadLimitMiddleware
+ # and the receive limit runs before FastAPI can spool a multipart attachment.
+ app.add_middleware(ChatFileUploadLimitMiddleware)
+ 
++from hermes_cli.coco_reads import CocoReads, PrivateResponses, reserved as _coco_reserved
++app.add_middleware(CocoReads)
++
+ # Endpoints that do NOT require the session token; everything else under /api/
+ # is gated below. Shared with the OAuth gate so the two allowlists cannot
+ # drift (/api/status once 401'd under the OAuth gate, breaking the portal probe).
+@@ -450,7 +453,8 @@ async def _plugin_api_runtime_gate(request: Request, call_next):
+         with plugin_request_scope(request.scope):  # a secondary profile's plugins run in its host
+             if await _plugin_api_request_refused(plugin_name):
+                 return JSONResponse(status_code=404, content={"detail": "Plugin not found"})
+-            hosted = await forward_secondary_plugin_request(request, plugin_name)
++            # Coco resolves its profile only from the verified owner after the Host check.
++            hosted = None if _coco_reserved(path) else await forward_secondary_plugin_request(request, plugin_name)
+         if hosted is not None:
+             return hosted
+     return await call_next(request)
+@@ -604,6 +608,7 @@ class _LocalOriginCORSMiddleware(CORSMiddleware):
+ # Without this, an OPTIONS preflight from a cross-origin SPA hits the auth
+ # middlewares before CORS can answer, producing 401 instead of 204 + headers.
+ app.add_middleware(_LocalOriginCORSMiddleware, allow_methods=["*"], allow_headers=["*"])
++app.add_middleware(PrivateResponses)
+ 
+ 
+ # Authenticated-route self-test: one in-process request per minute against a
+@@ -833,6 +838,7 @@ from hermes_cli.web_routers import (
+     gateway_connections_reach as _gateway_connections_reach_routes,
+     webapp_relay_proxy as _webapp_relay_proxy_routes,
+     peer as _peer_routes,
++    coco_device_enroll as _coco_enroll_routes,
+ )
+ 
+ import hermes_cli.web_routers.desktop_plugins as _desktop_plugin_routes
+@@ -896,6 +902,7 @@ _mount_plugin_api_routes()
+ from hermes_cli.dashboard_auth.routes import router as _dashboard_auth_router
+ 
+ app.include_router(_dashboard_auth_router)
++app.include_router(_coco_enroll_routes.router)
+ mount_spa(app)
+ 
+ 
+diff --git a/hermes_cli/web_server_app.py b/hermes_cli/web_server_app.py
+index db51ee8a7b..43469a8949 100644
+--- a/hermes_cli/web_server_app.py
++++ b/hermes_cli/web_server_app.py
+@@ -171,9 +171,18 @@ async def standalone_lifespan(app: "FastAPI"):
+ 
+     session_relay = start_session_relay(app)
+ 
++    # Opt-in installed Coco personalization binding: one dashboard
++    # subject, one pinned profile. A missing, disabled or failing config
++    # leaves the reserved routes at 503 and everything else untouched.
++    from hermes_cli.coco_profile_service import mount as _mount_coco_profile
++
++    unmount_coco_profile = _mount_coco_profile(app)
++
+     try:
+         yield
+     finally:
++        if unmount_coco_profile is not None:
++            unmount_coco_profile()
+         if session_relay is not None:
+             await session_relay.stop()  # releases the gateway; one it auto-started idle-exits on its own
+         try:
+diff --git a/tests/hermes_cli/test_coco_device_enroll.py b/tests/hermes_cli/test_coco_device_enroll.py
+new file mode 100644
+index 0000000000..72a3357f9c
+--- /dev/null
++++ b/tests/hermes_cli/test_coco_device_enroll.py
+@@ -0,0 +1,268 @@
++"""Enrollment integration using the real Basic login, middleware, and profile store.
++
++Run with disposable HOME and HERMES_HOME, from the pinned candidate source,
++with COCO_SOURCE pointing to a Coco checkout and both source roots on PYTHONPATH.
++"""
++import asyncio
++from contextlib import closing
++import json
++import os
++from pathlib import Path
++import secrets
++import sqlite3
++import tempfile
++import time
++import unittest
++from hashlib import sha256
++
++from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
++from fastapi.testclient import TestClient
++import httpx
++
++
++class DeviceEnrollmentTests(unittest.TestCase):
++    def setUp(self):
++        home = Path(os.environ["HERMES_HOME"]).resolve()
++        if home != Path.home().resolve() or not (home / ".coco-test-home").is_file():
++            self.fail("Run only with the dedicated disposable Hermes test home")
++        from hermes_cli import web_server
++        from hermes_cli.coco_profile_service import mount, open_profile, load_selection
++        from hermes_cli.dashboard_auth import clear_providers, register_provider
++        from plugins.dashboard_auth.basic import BasicAuthProvider, hash_password
++
++        tmp = tempfile.TemporaryDirectory(dir=home)
++        self.addCleanup(tmp.cleanup)
++        self.root = Path(tmp.name).resolve()
++        self.origin = "https://coco.test"
++        self.prefix = "/api/plugins/coco-personalization"
++        self.route = "/api/coco/device-enroll"
++        self.config = home / "config.yaml"
++        self.settings = {"dashboard": {"public_url": self.origin},
++                         "plugins": {"enabled": ["coco-personalization"]},
++                         "coco_personalization": {"enabled": True, "profile": "default",
++                             "code_root": str(Path(os.environ["COCO_SOURCE"]).resolve()),
++                             "store_root": str(self.root), "subject": dict(provider="basic", issuer="",
++                                 org_id="", user_id="owner")}}
++        self.config.write_text(json.dumps(self.settings))
++        self.addCleanup(self.config.unlink, missing_ok=True)
++        self.app = web_server.app
++        # Do not start the production dashboard lifespan, background jobs,
++        # gateway or listeners. Mount the actual resolver on the actual app.
++        self.app.state.auth_required = True
++        self.app.state.bound_host = "127.0.0.1"
++        self.app.state.trusted_public_hosts = frozenset(("coco.test",))
++        self.unmount = mount(self.app)
++        self.assertIsNotNone(self.unmount)
++        self.addCleanup(lambda: self.unmount() if self.unmount else None)
++        self.mount = mount
++        self.open_profile = open_profile
++        self.load_selection = load_selection
++        self.clear = clear_providers
++        self.register = register_provider
++        self.provider_type = BasicAuthProvider
++        self.hash_password = hash_password
++        self.addCleanup(clear_providers)
++        self.client = TestClient(self.app, base_url=self.origin, follow_redirects=False)
++        self.addCleanup(self.client.close)
++        self.installation_key = self.app.state.coco_profile.key.public_key()
++        self.device = Ed25519PrivateKey.generate()
++
++    def login(self, username="owner"):
++        self.clear()
++        password = secrets.token_urlsafe(24)
++        provider = self.provider_type(username=username, password_hash=self.hash_password(password),
++                                      secret=secrets.token_bytes(32))
++        self.register(provider)
++        result = self.client.post("/auth/password-login", json=dict(provider="basic", username=username, password=password))
++        self.assertEqual(result.status_code, 200)
++        self.assertIn("__Host-hermes_session_at", self.client.cookies)
++        self.assertTrue(any("Secure" in v and "HttpOnly" in v and "Path=/" in v
++                            and v.startswith("__Host-hermes_session_at=")
++                            for v in result.headers.get_list("set-cookie")))
++        return provider
++
++    def invite(self, *, offline=False, expired=False):
++        from hermes_cli.web_routers.coco_device_enroll import issue_invitation, _transcript
++        from host.personalization.coco_worker import b64, stamp
++        from host.personalization.pairing import PairingCeremony
++        with self.open_profile(self.load_selection(), initialize=False, admin=True) as (service, _):
++            if offline:
++                ceremony = PairingCeremony.begin(service.store, service.authority, endpoint=self.origin + self.prefix,
++                    hermes_profile="default", routes=("/v1/bootstrap", "/v1/sync"), enrollment_lifetime_ms=86400000)
++                try:
++                    return json.loads(ceremony.invitation_bytes())
++                finally:
++                    ceremony.cancel()
++            inv = json.loads(issue_invitation(service, endpoint=self.origin + self.prefix,
++                profile="default", lifetime_ms=86400000))
++            if expired:
++                now = time.time_ns() // 1_000_000
++                inv.update(issued_at=stamp(now - 300000), expires_at=stamp(now - 1))
++                inv["signature"] = b64(service.store.installation_key.sign(_transcript(inv)))
++            return inv
++
++    def payload(self, invite, *, device=None):
++        from host.personalization.coco_worker import b64, key_bytes
++        device = device or self.device
++        text = b64(key_bytes(device.public_key()))
++        domain = ("COCO-PAIRING-INVITATION-V1" if invite["kind"] == "coco_pairing_invitation"
++                  else "COCO-DASHBOARD-PAIRING-INVITATION-V1")
++        parts = [domain] + [str(invite[k]) for k in (
++            "pairing_id", "challenge", "installation_id", "principal_id", "profile_id", "scope_id",
++            "authorization_epoch", "installation_public_key", "hermes_profile", "endpoint")]
++        parts += [",".join(invite["routes"]), invite["issued_at"], invite["expires_at"], invite["enrollment_expires_at"], ""]
++        digest = sha256("\n".join(parts).encode()).hexdigest()
++        sig = b64(device.sign(f"COCO-PAIRING-PROOF-V1\n{digest}\n{text}\n".encode()))
++        response = dict(kind="coco_pairing_response", version=1, pairing_id=invite["pairing_id"],
++                        device_public_key=text, signature=sig)
++        return dict(version=1, invitation=json.dumps(invite), response=json.dumps(response)), digest, text
++
++    def post(self, payload, expected, **kwargs):
++        result = self.client.post(self.route, json=payload, **kwargs)
++        self.assertEqual(result.status_code, expected)
++        self.assertEqual(result.headers.get("cache-control"), "no-store, private")
++        return result
++
++    def count(self):
++        with closing(sqlite3.connect(self.root / "scope-v1.sqlite3")) as db:
++            return db.execute("SELECT count(*) FROM enrollments").fetchone()[0]
++
++    def test_signed_receipt_and_durable_one_use_even_with_new_device_key(self):
++        from host.personalization.coco_worker import decode64, timestamp_ms
++        self.login()
++        invite = self.invite()
++        payload, digest, text = self.payload(invite)
++        result = self.post(payload, 200).json()
++        self.assertEqual(set(result), {"kind", "version", "pairing_id", "enrollment_id", "signature"})
++        self.assertEqual((result["kind"], result["version"], result["pairing_id"]),
++                         ("coco_pairing_receipt", 1, invite["pairing_id"]))
++        message = f"COCO-PAIRING-RECEIPT-V1\n{digest}\n{text}\n{result['enrollment_id']}\n".encode()
++        self.installation_key.verify(decode64(result["signature"], 64), message)
++        with closing(sqlite3.connect(self.root / "scope-v1.sqlite3")) as db:
++            row = db.execute("SELECT id, public_key, expires_ms FROM enrollments").fetchone()
++            self.assertEqual(row, (result["enrollment_id"], decode64(text, 32), timestamp_ms(invite["enrollment_expires_at"])))
++            self.assertEqual(db.execute("SELECT route FROM enrollment_routes ORDER BY route").fetchall(),
++                             [("/v1/bootstrap",), ("/v1/sync",)])
++        self.unmount()
++        self.unmount = self.mount(self.app)
++        self.assertIsNotNone(self.unmount)
++        self.post(self.payload(invite, device=Ed25519PrivateKey.generate())[0], 403)
++        self.assertEqual(self.count(), 1)
++
++        # Run the first read with the same signed-in jar and enrolled device,
++        # and verify the host signature using the original installation pin.
++        from host.personalization.test_authority import AuthorityTests
++        from host.personalization.coco_worker import body_hash
++        client = AuthorityTests()
++        client.device = self.device
++        client.identity = self.app.state.coco_profile.identity
++        client.enrollment = result["enrollment_id"]
++        client.now = time.time_ns() // 1_000_000
++        read_path = self.prefix + "/v1/bootstrap"
++        signed = client.headers()
++        async def read_on_store_thread():
++            # The dashboard mounts the read connection on its serving thread.
++            # ASGITransport preserves that; TestClient uses a different portal thread.
++            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app),
++                                         base_url=self.origin, cookies=self.client.cookies.jar) as client:
++                return (await client.post(read_path, content=b"{}", headers=signed),
++                        await client.post(read_path, content=b"{}", headers=signed),
++                        await client.post(read_path, content=b"{}"))
++
++        bootstrap, replay, unsigned = asyncio.run(read_on_store_thread())
++        self.assertEqual(bootstrap.status_code, 200)
++        cookie = bootstrap.request.headers["cookie"]
++        self.assertIn('__Host-hermes_session_at="', cookie)
++        nonce = dict(signed)[b"x-coco-nonce"].decode()
++        transcript = "\n".join(("COCO-PERSONALIZATION-RESPONSE-V1", "POST", "/v1/bootstrap",
++            result["enrollment_id"], invite["installation_id"], invite["scope_id"], invite["profile_id"],
++            nonce, "200", bootstrap.headers["x-coco-response-epoch"], body_hash(bootstrap.content), ""))
++        self.installation_key.verify(decode64(bootstrap.headers["x-coco-response-signature"], 64), transcript.encode())
++        self.assertEqual(replay.status_code, 409)
++        self.assertNotEqual(unsigned.status_code, 200)
++
++    def test_no_session_bearer_and_loopback_login_cannot_enroll(self):
++        payload = self.payload(self.invite())[0]
++        self.post(payload, 401)
++        self.login()
++        access = self.client.cookies.get("__Host-hermes_session_at")
++        self.client.cookies.clear()
++        self.post(payload, 401, headers={"Authorization": "Bearer " + access})
++        from hermes_cli import web_server
++        self.app.state.auth_required = False
++        self.addCleanup(setattr, self.app.state, "auth_required", True)
++        self.post(payload, 401, headers={"X-Hermes-Session-Token": web_server._SESSION_TOKEN})
++        self.assertEqual(self.count(), 0)
++
++    def test_wrong_owner_or_changed_selected_profile_fail_closed(self):
++        invite = self.invite()
++        self.login("other")
++        self.post(self.payload(invite)[0], 403)
++        self.client.cookies.clear()
++        self.login()
++        self.settings["coco_personalization"]["profile"] = "other"
++        self.config.write_text(json.dumps(self.settings))
++        self.post(self.payload(invite)[0], 403)
++        self.assertEqual(self.count(), 0)
++
++    def test_missing_invitation_offline_and_expired_invites_rejected(self):
++        self.login()
++        self.post({"device_public_key": "A" * 43, "profile": "default"}, 400)
++        self.post(self.payload(self.invite(offline=True))[0], 400)
++        self.post(self.payload(self.invite(expired=True))[0], 403)
++        self.assertEqual(self.count(), 0)
++
++    def test_rejects_bad_proof_duplicate_or_oversized_body_without_consuming_invite(self):
++        self.login()
++        payload, _, _ = self.payload(self.invite())
++        response = json.loads(payload["response"])
++        original = response["signature"]
++        response["signature"] = ("A" if original[0] != "A" else "B") + original[1:]
++        self.post(dict(payload, response=json.dumps(response)), 403)
++        self.post(dict(payload, invitation=payload["invitation"].replace('"version": 1', '"version": 1, "version": 1')), 400)
++        self.post(dict(payload, response="x" * 4096), 413)
++        self.assertEqual(self.count(), 0)
++        self.post(payload, 200)
++
++    def test_no_cookie_admission_without_exact_tls_origin_or_from_browser(self):
++        self.login()
++        payload = self.payload(self.invite())[0]
++        self.post(payload, 401, headers={"Sec-Fetch-Site": "same-origin"})
++        self.post(payload, 401, headers={"Referer": self.origin})
++        self.app.state.trusted_public_hosts = frozenset(("coco.test", "other.test"))
++        self.post(payload, 403, headers={"Host": "other.test"})
++        result = self.client.post("http://coco.test" + self.route, json=payload)
++        self.assertEqual(result.status_code, 401)
++        self.assertEqual(self.count(), 0)
++
++    def test_sign_out_while_the_body_is_streaming_cannot_enroll(self):
++        provider = self.login()
++        token = self.client.cookies.get("__Host-hermes_session_at").strip('"')
++        payload = json.dumps(self.payload(self.invite())[0]).encode()
++
++        async def late_sign_out():
++            yield payload[:40]
++            provider.revoke_access_session(access_token=token)
++            yield payload[40:]
++
++        async def post():
++            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app),
++                                         base_url=self.origin, cookies=self.client.cookies.jar) as client:
++                return await client.post(self.route, content=late_sign_out(),
++                                         headers={"Content-Type": "application/json"})
++
++        self.assertEqual(asyncio.run(post()).status_code, 401)
++        self.assertEqual(self.count(), 0)
++
++    def test_current_epoch_is_required_in_the_write_transaction(self):
++        self.login()
++        stale = self.invite()
++        # First enrollment preserves epoch 1; a second advances it.
++        self.post(self.payload(self.invite())[0], 200)
++        self.post(self.payload(self.invite(), device=Ed25519PrivateKey.generate())[0], 200)
++        self.post(self.payload(stale, device=Ed25519PrivateKey.generate())[0], 403)
++        self.assertEqual(self.count(), 2)
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/tests/hermes_cli/test_coco_reads.py b/tests/hermes_cli/test_coco_reads.py
+new file mode 100644
+index 0000000000..5b8ce75293
+--- /dev/null
++++ b/tests/hermes_cli/test_coco_reads.py
+@@ -0,0 +1,85 @@
++import asyncio
++import time
++import unittest
++from types import SimpleNamespace
++
++from starlette.responses import Response
++from hermes_cli.coco_reads import CocoReads, PrivateResponses, PREFIX, Session
++
++
++class CocoBoundaryTests(unittest.TestCase):
++    def setUp(self):
++        self.session = Session('owner', '', '', 'org', 'provider', int(time.time()) + 90, '', '')
++        self.owner = SimpleNamespace(auth_required=True, coco_profile_ingress=self.resolve)
++        self.path = PREFIX + '/v1/bootstrap'
++        self.headers = [(b'authorization', b'Bearer disposable'), (b'x-coco-profile', b'untrusted')]
++        self.called = []
++
++    def resolve(self, *subject):
++        self.assertEqual(subject, ('provider', '', 'org', 'owner'))
++        return self.ingress
++
++    async def ingress(self, scope, receive, send):
++        self.called.append(scope)
++        await Response(status_code=204)(scope, receive, send)
++
++    def request(self, **override):
++        events = []
++        async def receive():
++            self.fail('unexpected body buffering')
++        async def send(event):
++            events.append(event)
++        scope = dict(type='http', path=self.path, raw_path=self.path.encode(), method='POST',
++                     state={'session': self.session}, app=SimpleNamespace(state=self.owner), headers=self.headers)
++        scope.update(override)
++        asyncio.run(PrivateResponses(CocoReads(Response(status_code=202)))(scope, receive, send))
++        if scope['path'].startswith(PREFIX):
++            self.assertEqual(dict(events[0]['headers'])[b'cache-control'], b'no-store, private')
++        return events[0]['status']
++
++    def test_strips_credentials_and_state(self):
++        self.assertEqual(self.request(), 204)
++        self.assertEqual(self.called[0]['headers'], self.headers[1:])
++        self.assertNotIn('state', self.called[0])
++        self.assertEqual(self.called[0]['path'], '/v1/bootstrap')
++
++    def test_no_ambient_or_ambiguous_admission(self):
++        for name in (b'authorization', b'origin', b'cookie', b'x-hermes-session-token', b'x-hermes-gateway-ticket'):
++            self.assertEqual(self.request(headers=self.headers + [(name, b'')]), 401)
++        self.assertEqual(self.request(state={'hosted_http_authenticated': True}), 401)
++        self.assertEqual(self.request(query_string=b'profile=x'), 404)
++        self.assertEqual(self.request(raw_path=b'/wrong'), 404)
++        self.assertEqual(self.request(method='GET'), 405)
++        self.owner.auth_required = False
++        self.assertEqual(self.request(), 401)
++        self.assertFalse(self.called)
++
++    def test_native_session_has_one_carrier(self):
++        native = Session('owner', '', '', 'org', 'basic', int(time.time()) + 90, 'fixture', '')
++        cookie = b'__Host-hermes_session_at=fixture'
++        self.owner.coco_profile_ingress = lambda *_: self.ingress
++
++        def request(value=cookie, extra=(), scheme='https'):
++            return self.request(scheme=scheme, state={'session': native},
++                                headers=[(b'cookie', value), *extra])
++
++        self.assertEqual(request(), 204)
++        self.assertEqual(self.called[0]['headers'], [])
++        self.assertEqual(request(scheme='http'), 401)
++        for field in (b'origin', b'authorization', b'cookie', b'referer', b'sec-fetch-site'):
++            self.assertEqual(request(extra=[(field, b'x')]), 401)
++        for value in (cookie + b'; ' + cookie, cookie + b'; hermes_session_at=x',
++                      cookie + b'; __Host-hermes_session_provider=other', cookie + b'x'):
++            self.assertEqual(request(value), 401)
++        self.assertEqual(len(self.called), 1)
++
++    def test_unbound_owner(self):
++        self.owner.coco_profile_ingress = None
++        self.assertEqual(self.request(), 503)
++        self.owner.coco_profile_ingress = lambda *_: None
++        self.assertEqual(self.request(), 403)
++        self.assertFalse(self.called)
++
++    def test_other_routes_unchanged(self):
++        self.assertEqual(self.request(path='/api/status'), 202)
++        self.assertFalse(self.called)

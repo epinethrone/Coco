@@ -1,0 +1,213 @@
+[
+  {
+    "schema_version": 1,
+    "kind": "verified_outcome",
+    "scope": {
+      "installation_id": "install-a",
+      "principal_id": "principal-a",
+      "profile_id": "profile-a",
+      "scope_id": "scope-a",
+      "authorization_epoch": 3
+    },
+    "data": {
+      "id": "effect-a",
+      "revision": "effect-r1",
+      "kind": "activity",
+      "receipt_id": "receipt-a",
+      "authority_id": "authority-a",
+      "subject_id": "subject-a",
+      "related_proposal_id": null,
+      "sources": [
+        {
+          "source_id": "source-a",
+          "record_id": "record-a",
+          "revision": "opaque-r7",
+          "grant_id": "grant-a",
+          "grant_revision": "grant-r2"
+        }
+      ],
+      "occurred_at": "2026-01-01T10:00:00.000Z",
+      "execution_id": "execution-a",
+      "operation_id": "operation-a",
+      "authority_epoch": "replay-a",
+      "authority_sequence": 7,
+      "run_state": "failed",
+      "effect_kind": "artifact_created",
+      "effect_class": "confirmed_effect",
+      "effect_state": "current",
+      "related_dispatch_id": null,
+      "authority_kind": "host_activity",
+      "receipt_revision": "receipt-r1",
+      "subject_revision": "subject-r1",
+      "related_proposal_revision": null,
+      "artifacts": [
+        {
+          "artifact_id": "artifact-a",
+          "revision": "artifact-r1"
+        }
+      ]
+    }
+  },
+  {
+    "schema_version": 1,
+    "kind": "ingest_batch",
+    "scope": {
+      "installation_id": "install-a",
+      "principal_id": "principal-a",
+      "profile_id": "profile-a",
+      "scope_id": "scope-a",
+      "authorization_epoch": 3
+    },
+    "data": {
+      "source_id": "source-a",
+      "grant_id": "grant-a",
+      "grant_revision": "grant-r2",
+      "mode": "incremental",
+      "base_cursor": null,
+      "cursor": "cursor-a",
+      "extent_id": "extent-a",
+      "records": [
+        {
+          "id": "record-a",
+          "revision": "opaque-r7",
+          "source_id": "source-a",
+          "grant_id": "grant-a",
+          "grant_revision": "grant-r2",
+          "category": "notes",
+          "sequence": 1,
+          "title": "Workshop note",
+          "text": "Two benches are available.",
+          "provenance": {
+            "adapter_id": "adapter-a",
+            "provider_id": "provider-a",
+            "native_kind": "note",
+            "lineage_ids": [],
+            "authority": "user_confirmed",
+            "observed_at": "2026-01-01T10:00:00.000Z",
+            "source_time": null
+          },
+          "valid_from": "2026-01-01T10:00:00.000Z",
+          "expires_at": null,
+          "sensitivity": "ordinary",
+          "confidence": 0.9,
+          "freshness": 0.8,
+          "relevance": 0.9
+        }
+      ],
+      "deleted_record_ids": [],
+      "complete_proof": null
+    }
+  },
+  {
+    "schema_version": 1,
+    "kind": "preview",
+    "scope": {
+      "installation_id": "install-a",
+      "principal_id": "principal-a",
+      "profile_id": "profile-a",
+      "scope_id": "scope-a",
+      "authorization_epoch": 3
+    },
+    "data": {
+      "id": "preview-a",
+      "revision": "preview-r",
+      "kind": "calendar",
+      "title": "Workshop",
+      "source": {
+        "source_id": "source-a",
+        "record_id": "record-a",
+        "revision": "opaque-r7",
+        "grant_id": "grant-a",
+        "grant_revision": "grant-r2"
+      },
+      "mime_type": null,
+      "size_bytes": null,
+      "event_start": "2026-01-01T11:00:00.000Z",
+      "event_end": "2026-01-01T12:00:00.000Z",
+      "timezone": "Europe/Amsterdam",
+      "url": null,
+      "artifact_id": null,
+      "artifact_revision": null,
+      "all_day": false,
+      "event_state": "scheduled"
+    }
+  },
+  {
+    "schema_version": 1,
+    "kind": "feedback",
+    "scope": {
+      "installation_id": "install-a",
+      "principal_id": "principal-a",
+      "profile_id": "profile-a",
+      "scope_id": "scope-a",
+      "authorization_epoch": 3
+    },
+    "data": {
+      "event_id": "feedback-a",
+      "artifact_kind": "feed_post",
+      "artifact_id": "post-a",
+      "revision": "opaque-z",
+      "occurred_at": "2026-01-01T10:00:00.000Z",
+      "action": "like",
+      "previous_feedback_revision": null
+    }
+  },
+  {
+    "schema_version": 1,
+    "kind": "impression",
+    "scope": {
+      "installation_id": "install-a",
+      "principal_id": "principal-a",
+      "profile_id": "profile-a",
+      "scope_id": "scope-a",
+      "authorization_epoch": 3
+    },
+    "data": {
+      "event_id": "impression-a",
+      "artifact_kind": "idea_proposal",
+      "artifact_id": "idea-a",
+      "revision": "opaque-b",
+      "visible_fraction": 0.75,
+      "visible_ms": 1200,
+      "display_session_id": "session-a",
+      "occurred_at": "2026-01-01T10:00:00.000Z"
+    }
+  },
+  {
+    "schema_version": 1,
+    "kind": "bootstrap",
+    "scope": {
+      "installation_id": "install-a",
+      "principal_id": "principal-a",
+      "profile_id": "profile-a",
+      "scope_id": "scope-a",
+      "authorization_epoch": 3
+    },
+    "data": {
+      "supported_versions": [
+        1
+      ],
+      "high_watermark": 5,
+      "lease_expires_at": "2026-01-01T10:15:00.000Z",
+      "enabled": true,
+      "settings": {
+        "id": "settings-a",
+        "revision": "settings-r1",
+        "enabled": true,
+        "feed_enabled": true,
+        "ideas_enabled": true,
+        "excluded_categories": []
+      }
+    }
+  },
+  {
+    "schema_version": 1,
+    "kind": "error",
+    "scope": null,
+    "data": {
+      "code": "unauthenticated",
+      "retryable": false,
+      "retry_after_seconds": null
+    }
+  }
+]

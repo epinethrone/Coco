@@ -1,0 +1,26 @@
+.DS_Store
+__pycache__/
+*.pyc
+.venv/
+.env*
+
+# Xcode
+xcuserdata/
+*.xcuserstate
+*.xcresult
+DerivedData/
+build/
+/Config/Local.xcconfig
+
+# Made from the bundled avatar by the Xcode icon build phase
+/Hermes/Coco.icon/Assets/Coco.png
+
+# Private notes, transcripts and local reference material
+/.private/
+/.idea/
+/.vscode/
+/.claude/
+/.hermes/
+*.sqlite3
+*.db
+*.zip

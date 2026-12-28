@@ -1,0 +1,256 @@
+{
+  "validation_request": {
+    "schema_version": 1,
+    "kind": "idea_validation_request",
+    "scope": {
+      "installation_id": "install-a",
+      "principal_id": "principal-a",
+      "profile_id": "profile-a",
+      "scope_id": "scope-a",
+      "authorization_epoch": 3
+    },
+    "data": {
+      "request_id": "validate-request-a",
+      "proposal_id": "idea-a",
+      "revision": "opaque-b",
+      "target": {
+        "session_id": "session-a",
+        "session_incarnation": "session-generation-a",
+        "kind": "existing_session",
+        "operation_id": "chat.send"
+      },
+      "intent": {
+        "mode": "user_authored",
+        "text": "Prepare a checklist."
+      }
+    }
+  },
+  "validation": {
+    "schema_version": 1,
+    "kind": "idea_validation",
+    "scope": {
+      "installation_id": "install-a",
+      "principal_id": "principal-a",
+      "profile_id": "profile-a",
+      "scope_id": "scope-a",
+      "authorization_epoch": 3
+    },
+    "data": {
+      "request_id": "validate-request-a",
+      "readiness": "ready",
+      "reason": "requirements_met",
+      "binding": {
+        "id": "binding-a",
+        "proposal_id": "idea-a",
+        "proposal_revision": "opaque-b",
+        "enrollment_id": "device-enrollment-a",
+        "target": {
+          "session_id": "session-a",
+          "session_incarnation": "session-generation-a",
+          "kind": "existing_session",
+          "operation_id": "chat.send"
+        },
+        "intent": {
+          "mode": "user_authored",
+          "text": "Prepare a checklist.",
+          "sha256": "3b55490263b560734566b9aa015d76cf1e278f13f3cb06a60720787b6858545c"
+        },
+        "sources": [
+          {
+            "source_id": "source-a",
+            "record_id": "record-a",
+            "revision": "opaque-r7",
+            "grant_id": "grant-a",
+            "grant_revision": "grant-r2"
+          }
+        ],
+        "requirements": [
+          {
+            "capability_id": "capability-a",
+            "revision": "cap-r1",
+            "operation_id": "workspace.read",
+            "connection_id": "connection-a",
+            "connection_revision": "connection-r1",
+            "capability_grant_id": "cap-grant-a",
+            "capability_grant_revision": "cap-grant-r1"
+          }
+        ],
+        "issued_at": "2026-01-01T10:00:00.000Z",
+        "expires_at": "2026-01-01T10:02:00.000Z"
+      }
+    }
+  },
+  "confirmation_request": {
+    "schema_version": 1,
+    "kind": "confirmation_request",
+    "scope": {
+      "installation_id": "install-a",
+      "principal_id": "principal-a",
+      "profile_id": "profile-a",
+      "scope_id": "scope-a",
+      "authorization_epoch": 3
+    },
+    "data": {
+      "request_id": "confirm-request-a",
+      "binding_id": "binding-a",
+      "target": {
+        "session_id": "session-a",
+        "session_incarnation": "session-generation-a",
+        "kind": "existing_session",
+        "operation_id": "chat.send"
+      },
+      "intent_hash": "3b55490263b560734566b9aa015d76cf1e278f13f3cb06a60720787b6858545c"
+    }
+  },
+  "confirmation": {
+    "schema_version": 1,
+    "kind": "confirmation_receipt",
+    "scope": {
+      "installation_id": "install-a",
+      "principal_id": "principal-a",
+      "profile_id": "profile-a",
+      "scope_id": "scope-a",
+      "authorization_epoch": 3
+    },
+    "data": {
+      "request_id": "confirm-request-a",
+      "binding_id": "binding-a",
+      "target": {
+        "session_id": "session-a",
+        "session_incarnation": "session-generation-a",
+        "kind": "existing_session",
+        "operation_id": "chat.send"
+      },
+      "intent_hash": "3b55490263b560734566b9aa015d76cf1e278f13f3cb06a60720787b6858545c",
+      "confirmation_id": "confirmation-a",
+      "enrollment_id": "device-enrollment-a",
+      "confirmed_at": "2026-01-01T10:00:00.000Z",
+      "expires_at": "2026-01-01T10:02:00.000Z"
+    }
+  },
+  "dispatch": {
+    "schema_version": 1,
+    "kind": "dispatch_request",
+    "scope": {
+      "installation_id": "install-a",
+      "principal_id": "principal-a",
+      "profile_id": "profile-a",
+      "scope_id": "scope-a",
+      "authorization_epoch": 3
+    },
+    "data": {
+      "client_send_id": "send-a",
+      "confirmation_id": "confirmation-a",
+      "binding_id": "binding-a",
+      "target": {
+        "session_id": "session-a",
+        "session_incarnation": "session-generation-a",
+        "kind": "existing_session",
+        "operation_id": "chat.send"
+      },
+      "intent_hash": "3b55490263b560734566b9aa015d76cf1e278f13f3cb06a60720787b6858545c",
+      "text": "Prepare a checklist."
+    }
+  },
+  "reservation": {
+    "schema_version": 1,
+    "kind": "dispatch_receipt",
+    "scope": {
+      "installation_id": "install-a",
+      "principal_id": "principal-a",
+      "profile_id": "profile-a",
+      "scope_id": "scope-a",
+      "authorization_epoch": 3
+    },
+    "data": {
+      "client_send_id": "send-a",
+      "confirmation_id": "confirmation-a",
+      "binding_id": "binding-a",
+      "target": {
+        "session_id": "session-a",
+        "session_incarnation": "session-generation-a",
+        "kind": "existing_session",
+        "operation_id": "chat.send"
+      },
+      "intent_hash": "3b55490263b560734566b9aa015d76cf1e278f13f3cb06a60720787b6858545c",
+      "admission_id": "admission-a",
+      "host_receipt_id": null,
+      "state": "reserved",
+      "reason": "awaiting_host_admission",
+      "observed_at": "2026-01-01T10:00:00.000Z",
+      "binding_epoch": 3
+    }
+  },
+  "status_request": {
+    "schema_version": 1,
+    "kind": "dispatch_status_request",
+    "scope": {
+      "installation_id": "install-a",
+      "principal_id": "principal-a",
+      "profile_id": "profile-a",
+      "scope_id": "scope-a",
+      "authorization_epoch": 3
+    },
+    "data": {
+      "client_send_id": "send-a"
+    }
+  },
+  "accepted": {
+    "schema_version": 1,
+    "kind": "dispatch_receipt",
+    "scope": {
+      "installation_id": "install-a",
+      "principal_id": "principal-a",
+      "profile_id": "profile-a",
+      "scope_id": "scope-a",
+      "authorization_epoch": 3
+    },
+    "data": {
+      "client_send_id": "send-a",
+      "confirmation_id": "confirmation-a",
+      "binding_id": "binding-a",
+      "target": {
+        "session_id": "session-a",
+        "session_incarnation": "session-generation-a",
+        "kind": "existing_session",
+        "operation_id": "chat.send"
+      },
+      "intent_hash": "3b55490263b560734566b9aa015d76cf1e278f13f3cb06a60720787b6858545c",
+      "admission_id": "admission-a",
+      "host_receipt_id": "host-receipt-a",
+      "state": "accepted",
+      "reason": "host_accepted",
+      "observed_at": "2026-01-01T10:00:00.000Z",
+      "binding_epoch": 3
+    }
+  },
+  "uncertain": {
+    "schema_version": 1,
+    "kind": "dispatch_receipt",
+    "scope": {
+      "installation_id": "install-a",
+      "principal_id": "principal-a",
+      "profile_id": "profile-a",
+      "scope_id": "scope-a",
+      "authorization_epoch": 3
+    },
+    "data": {
+      "client_send_id": "send-a",
+      "confirmation_id": "confirmation-a",
+      "binding_id": "binding-a",
+      "target": {
+        "session_id": "session-a",
+        "session_incarnation": "session-generation-a",
+        "kind": "existing_session",
+        "operation_id": "chat.send"
+      },
+      "intent_hash": "3b55490263b560734566b9aa015d76cf1e278f13f3cb06a60720787b6858545c",
+      "admission_id": "admission-a",
+      "host_receipt_id": null,
+      "state": "uncertain",
+      "reason": "delivery_unknown",
+      "observed_at": "2026-01-01T10:00:00.000Z",
+      "binding_epoch": 3
+    }
+  }
+}

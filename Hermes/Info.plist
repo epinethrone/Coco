@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>HermesApp</string>
+<key>CFBundleIdentifier</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+<key>CFBundleName</key><string>Hermes</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>0.1.0</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>LSRequiresIPhoneOS</key><true/>
+<key>NSCameraUsageDescription</key><string>Coco scans pairing codes on your own server screen for Feed and Ideas.</string>
+<key>NSMicrophoneUsageDescription</key><string>Hermes uses the microphone only while you dictate a message.</string>
+<key>NSFaceIDUsageDescription</key><string>Coco uses Face ID only when you turn on the optional app lock, to unlock the app.</string>
+<key>NSSpeechRecognitionUsageDescription</key><string>Hermes turns your speech into text for messages you dictate, on this iPhone where possible.</string>
+<key>CFBundleDisplayName</key><string>Coco</string>
+<key>NSCalendarsFullAccessUsageDescription</key><string>Coco requests calendar access when you choose to connect Calendar and preview your upcoming events. Your calendar is not automatically sent to Hermes.</string>
+<key>NSRemindersFullAccessUsageDescription</key><string>Coco requests reminders access when you choose to connect Reminders and preview incomplete tasks. Reminders are not automatically sent to Hermes.</string>
+<key>NSContactsUsageDescription</key><string>Coco requests contact access when you choose to connect Contacts and preview names. You can grant limited access. Contacts are not automatically sent to Hermes.</string>
+<key>NSHealthShareUsageDescription</key><string>Coco requests read-only step count access when you choose to connect Health. Health data remains on your iPhone.</string>
+<key>NSLocalNetworkUsageDescription</key><string>Hermes connects to the Hermes dashboard on your Mac over your local network.</string>
+<key>ITSAppUsesNonExemptEncryption</key><false/>
+<key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
+<key>UILaunchStoryboardName</key><string></string>
+</dict></plist>
