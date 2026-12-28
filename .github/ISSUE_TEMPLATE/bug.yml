@@ -1,0 +1,29 @@
+name: Something isn't working
+description: Tell us what went wrong in Coco.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Please leave out personal conversations, server addresses, passwords and pairing codes.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to see it again
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: iOS and Hermes Agent versions
+      placeholder: iOS 27.0, Hermes Agent 1.1
+  - type: textarea
+    id: shots
+    attributes:
+      label: Screenshots
+      description: Use sample data only.
